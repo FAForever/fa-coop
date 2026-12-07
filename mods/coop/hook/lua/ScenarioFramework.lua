@@ -10,6 +10,11 @@ function GiveUnitToArmy(unit, newArmyIndex, triggerOnGiven)
     return OldGiveUnitToArmy(unit, newArmyIndex, triggerOnGiven)
 end
 
+--- Returns the faction of the leader (Player1) and the faction of the local player.
+--
+-- The local faction comes from the focus army of this client, so it differs between players.
+-- Only use it for UI data (like the end of operation score faction), never to branch sim code:
+-- the sims of the other players would run differently and desync.
 function GetLeaderAndLocalFactions()
     local leaderFactionIndex = GetArmyBrain('Player1'):GetFactionIndex()
     ScenarioInfo.LeaderFaction = FactionData.Factions[leaderFactionIndex].Key
@@ -57,17 +62,46 @@ function RefreshRestrictions(brain)
     end
 end
 
+--- Returns whether a human player plays the faction with the given key, for example 'uef'.
+-- Unlike `ScenarioInfo.LocalFaction` this is the same in every sim.
+local function IsHumanFactionInGame(factionKey)
+    if ScenarioInfo.Options.CommonArmy == 'true' then
+        -- all players control and watch Player1
+        local leaderFactionIndex = GetArmyBrain('Player1'):GetFactionIndex()
+        return FactionData.Factions[leaderFactionIndex].Key == factionKey
+    end
+    for _, armyIndex in ScenarioInfo.HumanPlayers do
+        local factionIndex = ArmyBrains[armyIndex]:GetFactionIndex()
+        if FactionData.Factions[factionIndex].Key == factionKey then
+            return true
+        end
+    end
+    return false
+end
+
 --- Remove a unit restriction for all human players with associated factional voiceover.
 --
--- If the local player is of faction VOFaction, play voiceover then unlock the unit identified by
--- categories. Otherwise just unlock the unit.
+-- If a human player is of faction VOFaction, queue the voiceover for everyone and mark its lines
+-- for that faction, so the UI of the players of other factions skips them
+-- (see `/mods/coop/hook/lua/UserSync.lua`). Then unlock the unit identified by categories.
+--
+-- Every sim must queue the same dialogue: the dialogue thread waits until a player finishes each
+-- transmission movie, and its callbacks drive the mission.
 --
 -- @param categories The unit to unlock
 -- @param VOFaction The faction the local player needs to be to hear the voiceover.
 -- @param voiceover The ID of the voiceover to play, if applicable.
 -- @param isSilent The issilent parameter to pass to RemoveRestriction.
 function UnrestrictWithVoiceover(categories, VOFaction, voiceover, isSilent)
-    if ScenarioInfo.LocalFaction == VOFaction or not VOFaction then
+    if not VOFaction then
+        Dialogue(voiceover)
+    elseif IsHumanFactionInGame(VOFaction) then
+        Sync.CoopFactionDialogue = Sync.CoopFactionDialogue or {}
+        for _, line in voiceover do
+            if line.bank and line.cue then
+                table.insert(Sync.CoopFactionDialogue, {Bank = line.bank, Cue = line.cue, Faction = VOFaction})
+            end
+        end
         Dialogue(voiceover)
     end
 
