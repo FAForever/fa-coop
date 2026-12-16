@@ -10,6 +10,11 @@ function GiveUnitToArmy(unit, newArmyIndex, triggerOnGiven)
     return OldGiveUnitToArmy(unit, newArmyIndex, triggerOnGiven)
 end
 
+--- Returns the faction of the leader (Player1) and the faction of the local player.
+--
+-- The local faction comes from the focus army of this client, so it differs between players.
+-- Only use it for UI data (like the end of operation score faction), never to branch sim code:
+-- the sims of the other players would run differently and desync.
 function GetLeaderAndLocalFactions()
     local leaderFactionIndex = GetArmyBrain('Player1'):GetFactionIndex()
     ScenarioInfo.LeaderFaction = FactionData.Factions[leaderFactionIndex].Key
@@ -57,18 +62,59 @@ function RefreshRestrictions(brain)
     end
 end
 
+--- Returns the faction key of this client's focus army, or of the leader for observers.
+-- It differs between clients: only use it to decide what to sync to this client's UI.
+local function GetLocalFactionKey()
+    local focusArmy = GetFocusArmy()
+    if focusArmy == -1 then
+        focusArmy = ScenarioInfo.HumanPlayers['Player1']
+    end
+    return FactionData.Factions[ArmyBrains[focusArmy]:GetFactionIndex()].Key
+end
+
+--- Sends the lines of a voiceover to the UI of the players of one faction. Unlike `Dialogue`, nothing
+-- waits for them to finish, so the sims don't depend on which players hear them.
+local function PlayFactionVoiceover(VOFaction, voiceover)
+    -- every sim runs this thread; only what it syncs to the UI depends on the local faction
+    ForkThread(function()
+        for _, line in voiceover do
+            -- play after the dialogue queue, and never take the one movie slot of a beat from a
+            -- dialogue movie, which the sims wait for
+            while ScenarioInfo.DialogueLock or Sync.PlayMFDMovie do
+                WaitTicks(1)
+            end
+            if GetLocalFactionKey() == VOFaction then
+                if line.vid then
+                    local movie = '/movies/' .. line.vid
+                    if GetMovieDuration(movie) == 0 then
+                        movie = '/movies/AllyCom.sfd'
+                    end
+                    Sync.VideoText = Sync.VideoText or {}
+                    table.insert(Sync.VideoText, line.text or "")
+                    Sync.PlayMFDMovie = {movie, line.bank, line.cue, line.faction}
+                elseif line.bank and line.cue then
+                    SyncVoice({Bank = line.bank, Cue = line.cue})
+                end
+            end
+            WaitTicks(1)
+        end
+    end)
+end
+
 --- Remove a unit restriction for all human players with associated factional voiceover.
 --
--- If the local player is of faction VOFaction, play voiceover then unlock the unit identified by
--- categories. Otherwise just unlock the unit.
+-- Play voiceover for the players of faction VOFaction (or for everyone without VOFaction), then
+-- unlock the unit identified by categories for everyone.
 --
 -- @param categories The unit to unlock
 -- @param VOFaction The faction the local player needs to be to hear the voiceover.
 -- @param voiceover The ID of the voiceover to play, if applicable.
 -- @param isSilent The issilent parameter to pass to RemoveRestriction.
 function UnrestrictWithVoiceover(categories, VOFaction, voiceover, isSilent)
-    if ScenarioInfo.LocalFaction == VOFaction or not VOFaction then
+    if not VOFaction then
         Dialogue(voiceover)
+    elseif voiceover then
+        PlayFactionVoiceover(VOFaction, voiceover)
     end
 
     RemoveRestrictionForAllHumans(categories, false, isSilent)
